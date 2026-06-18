@@ -22,6 +22,13 @@ from scipy.interpolate import interp1d
 
 from jwst_backgrounds.version import __version__
 
+_thermal_files = {
+        1: 'thermal_curve_jwst_jrigby_1.0.csv',
+        1.1: 'thermal_curve_jwst_jrigby_cchen_1.1a.csv',
+		2.2: 'thermal_curve_jwst_jrigby_v2.2.csv',
+		3: 'thermal_curve_jwst_jrigby_v3.0.csv',
+		4: 'thermal_curve_jwst_jrigby_v4.0.csv',
+        }
 
 class background():
     '''
@@ -41,6 +48,17 @@ class background():
         the background threshold, relative to the minimum.  Default=1.1, which corresponds to <5% above the minimum background noise.
         Note that the actual noise difference will be even smaller, as there are often other significant sources of noise than just the
         background (source shot noise, detector noise, etc.).
+    local_cache_path : str
+        Optional path for accessing the straylight cache via a local disk path, rather than the default HTTP to MAST.
+        This is only useful if you have a locally-downloaded copy of the ENTIRE straylight cache. This is not
+        typically the case for most users, but allows faster bulk access in some special circumstances.
+        In particular, on the STScI internal network a copy of the entire straylight cache may be accessed at
+        /eng/etc/straylight_2.0/sl_cache .
+    compute_bathtub : bool
+        Whether to compute the bathtub curve, or not. Can be toggled off for performance in batch calculations,
+        if the bathtub is not needed.
+    thermal_model_version : float
+        Optional parameter to select which thermal model version to use. Selects among provided files in the refdata directory
 
     Attributes
     ----------
@@ -49,15 +67,27 @@ class background():
     bathtub:
         Contains the (RA,DEC) background information as a function of calendar day, interpolated at wavelength
     '''
-    def __init__(self, ra, dec, wavelength, thresh=1.1):
+    def __init__(self, ra, dec, wavelength, thresh=1.1, local_cache_path=None, compute_bathtub=True, 
+                 thermal_model_version=4):
         # global attributes
         self.cache_url = 'https://archive.stsci.edu/missions/jwst/simulations/straylight/sl_cache_2.0/'  # Path to the online location of the background cache
         self.local_path = os.path.join(os.path.dirname(__file__), 'refdata')
         self.wave_file = 'std_spectrum_wavelengths.txt'  # The wavelength grid of the background cache
-        self.thermal_file = 'thermal_curve_jwst_jrigby_v4.0.csv'  # The constant (not time variable) thermal self-emission curve
+        self.thermal_model_version = thermal_model_version
+        
+        try:
+            self.thermal_file = _thermal_files[thermal_model_version]  # The constant (not time variable) thermal self-emission curve
+        except KeyError:
+            raise ValueError(f"The provided thermal_model_version value {thermal_model_version} is not an allowed thermal model version. Must be one of {list(_thermal_files.keys())}")
         self.nside = 128  # Healpy parameter, from generate_backgroundmodel_cache.c .
         self.wave_array, self.thermal_bg = self.read_static_data()
         self.sl_nwave = self.wave_array.size  # Size of wavelength array
+
+        if local_cache_path is not None:
+            self.local_cache_path = local_cache_path
+            self.use_local_cache = True
+        else:
+            self.use_local_cache = False
 
         # input parameters
         self.ra = ra
@@ -69,8 +99,9 @@ class background():
         self.cache_file = self.myfile_from_healpix(ra, dec)
         self.bkg_data = self.read_bkg_data(self.cache_file)
 
-        # Interpolate bathtub curve and package it
-        self.make_bathtub(wavelength)
+        if compute_bathtub:
+            # Interpolate bathtub curve and package it
+            self.make_bathtub(wavelength)
 
     def myfile_from_healpix(self, ra, dec):
         # old versions of healpy don't have lonlat
@@ -133,9 +164,14 @@ class background():
 
         """
 
-        # Read the background file via http
-        version_file = urllib.request.urlopen(self.cache_url + 'VERSION')
-        sbet_file = urllib.request.urlopen(self.cache_url + cache_file)
+        if self.use_local_cache:
+            # Read the background cache from local disk access
+            version_file = open(os.path.join(self.local_cache_path, 'VERSION'), 'rb')
+            sbet_file = open(os.path.join(self.local_cache_path, cache_file), 'rb')
+        else:
+            # Read the background file via http
+            version_file = urllib.request.urlopen(self.cache_url + 'VERSION')
+            sbet_file = urllib.request.urlopen(self.cache_url + cache_file)
 
         self.cache_version = version_file.readlines()[0].decode('utf-8')[:-1]
         sbet_data = sbet_file.read()
@@ -234,7 +270,7 @@ class background():
         new_spec = f(new_wave)
         return new_spec
 
-    def plot_background(self, fontsize=16, xrange=(0.6, 30), yrange=(1e-4, 1e4), thisday=None):
+    def plot_background(self, fontsize=16, xrange=(0.6, 30), yrange=(1e-8, 1e4), thisday=None):
         """Plot background data
 
         Parameters

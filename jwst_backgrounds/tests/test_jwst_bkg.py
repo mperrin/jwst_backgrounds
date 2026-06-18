@@ -92,3 +92,8 @@ def test_myfile_from_healpix(ra, dec, expected):
     healpix_file = bkg.myfile_from_healpix(ra, dec)
 
     assert healpix_file == expected
+
+
+def test_select_thermal_version():
+    bkg_default = background(ra, dec, 10)
+    bkg_v3 = background(ra, dec, 10, thermal_model_version=3)
